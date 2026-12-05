@@ -6,9 +6,10 @@ const ts = require('typescript');
 
 require.extensions['.ts'] = function (module, fileName) {
     const code = fs.readFileSync(fileName, 'utf8');
-    const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+    const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, inlineSourceMap: true }, fileName: fileName });
     module._compile(js.outputText, fileName);
 };
+process.setSourceMapsEnabled(true);   // error stack traces show the line numbers of the .ts file
 
 function fakeVscode() {
     return new Proxy(function () {}, {
@@ -78,6 +79,7 @@ function findFunctions(tsFile) {
                 name: name,
                 params: fn.parameters.map(p => p.name.getText()),
                 line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+                endLine: source.getLineAndCharacterOfPosition(node.getEnd()).line + 1,
                 isAsync: fn.getText().startsWith('async') || node.getText().startsWith('export async')
             });
         }

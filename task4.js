@@ -1,5 +1,6 @@
 // Task-4: use fast-check scheduler to find race conditions
 const fc = require('fast-check');
+const fs = require('fs');
 const path = require('path');
 const common = require('./common');
 
@@ -10,7 +11,7 @@ function withTimeout(promise) {
 }
 
 async function findRace(fn, params) {
-    let consequence = null;
+    let failure = null;
     const inputs = fc.tuple(...params.map(() => fc.anything()));
 
     await fc.check(fc.asyncProperty(fc.scheduler(), inputs, async (s, args) => {
@@ -27,12 +28,33 @@ async function findRace(fn, params) {
             await withTimeout(Promise.all([call1, call2]));
             return true;
         } catch (error) {
-            consequence = String(error.message).split('\n')[0];   // 3. race condition found
+            failure = error;   // 3. race condition found
             return false;
         }
     }), { numRuns: 20, endOnFailure: true });
 
-    return consequence;
+    return failure;
+}
+
+// line where the race condition shows up
+function findLocation(error, filePath, info) {
+    // 1. the stack trace points to a line of this file
+    for (const stackLine of String(error.stack).split('\n')) {
+        if (stackLine.includes(filePath + ':')) {
+            return stackLine.split(filePath + ':')[1].split(':')[0];
+        }
+    }
+    // 2. the error names a system call (e.g. mkdir): the line of the function that makes this call
+    if (error.syscall) {
+        const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+        for (let i = info.line; i <= info.endLine; i++) {
+            if (lines[i - 1].includes(error.syscall + '(')) {
+                return i;
+            }
+        }
+    }
+    // 3. otherwise (e.g. hang): the line where the function starts
+    return info.line;
 }
 
 async function main() {
@@ -49,15 +71,17 @@ async function main() {
             let row = [filePath, 'N', 'NA', 'NA'];
 
             for (const info of common.findFunctions(tsFile).filter(f => f.isAsync)) {
-                let consequence = null;
+                let failure = null;
                 try {
-                    consequence = await findRace(require(filePath)[info.name], info.params);
+                    failure = await findRace(require(filePath)[info.name], info.params);
                 } catch (error) {
                     // file could not be loaded outside VS Code
                 }
-                if (consequence) {
-                    const symptom = consequence.includes('hang') ? 'hang' : 'crash';
-                    row = [filePath, 'Y', info.line, symptom + ' when ' + info.name + ' is called concurrently: ' + consequence];
+                if (failure) {
+                    const message = String(failure.message).split('\n')[0];
+                    const symptom = message === 'hang (timeout)' ? 'hang' : 'crash';
+                    row = [filePath, 'Y', findLocation(failure, filePath, info),
+                        symptom + ' when ' + info.name + ' is called concurrently: ' + message];
                     break;
                 }
             }
